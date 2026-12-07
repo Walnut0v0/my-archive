@@ -326,7 +326,63 @@ async function api(req: Request, env: Env) {
   if (p === "/api/metadata" && method === "POST") {
     const input = await body(req);
     try {
-      return json(await readSocialMetadata(clean(input.url, 10000, true)));
+      const raw = clean(input.url, 10000, true);
+      const hash = Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(extractSharedUrl(raw) || raw),
+          ),
+        ),
+        (n) => n.toString(16).padStart(2, "0"),
+      ).join("");
+      const key = new Request(
+        new URL("/__metadata-cache__/v1/" + hash, req.url),
+      );
+      const metadataCache = await caches
+        .open("archive-metadata-v1")
+        .catch(() => null);
+      let cached: {
+        fetchedAt: number;
+        metadata: Awaited<ReturnType<typeof readSocialMetadata>>;
+      } | null = null;
+      try {
+        const hit = await metadataCache?.match(key);
+        if (hit) cached = await hit.json();
+      } catch {
+        /* Cache availability must not block collection. */
+      }
+      if (!input.refresh && cached && Date.now() - cached.fetchedAt < 600000)
+        return json(cached.metadata);
+      let diagnostic = "";
+      const metadata = await readSocialMetadata(raw, (error) => {
+        diagnostic =
+          error instanceof Error ? error.message : "Unknown parser error";
+      });
+      if (!metadata.message && metadata.published_date) {
+        try {
+          await metadataCache?.put(
+            key,
+            Response.json(
+              { fetchedAt: Date.now(), metadata },
+              { headers: { "Cache-Control": "max-age=86400" } },
+            ),
+          );
+        } catch {
+          /* Retain the successfully parsed fields even without cache. */
+        }
+      } else if (cached)
+        return json({
+          ...cached.metadata,
+          warnings: [
+            ...(cached.metadata.warnings || []),
+            "本次读取失败，使用此前成功读取的原帖信息",
+          ],
+        });
+      return json({
+        ...metadata,
+        ...(input.diagnostics === true ? { diagnostic } : {}),
+      });
     } catch {
       return json({
         title: "",

@@ -5,6 +5,9 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { readFile } from "node:fs/promises";
 
 test("password sessions, CRUD, search, private image storage and export", async () => {
+  let readerCalls = 0;
+  let readerUnavailable = false;
+  const cachedNoteId = "b".repeat(24);
   const bundle = await build({
     entryPoints: ["worker/index.ts"],
     bundle: true,
@@ -43,6 +46,16 @@ test("password sessions, CRUD, search, private image storage and export", async 
           return new Response(
             '<html><head><title>普通标题</title><meta property="og:title" content="测试 &amp; 自动标题"><meta name="author" content="测试作者"></head></html>',
             { headers: { "Content-Type": "text/html" } },
+          );
+        }
+        if (u.hostname === "www.xiaohongshu.com")
+          return new Response("<html>登录</html>");
+        if (u.hostname === "r.jina.ai") {
+          readerCalls++;
+          if (readerUnavailable)
+            return new Response("Rate limited", { status: 429 });
+          return new Response(
+            `<script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"${cachedNoteId}":{"note":{"noteId":"${cachedNoteId}","title":"缓存测试","desc":"正文","time":1704124800000,"user":{"nickname":"作者"}}}}}}</script>`,
           );
         }
         if (u.hostname === "test.sinaimg.cn")
@@ -412,6 +425,21 @@ test("password sessions, CRUD, search, private image storage and export", async 
     });
     assert.equal(titleResult.data.title, "测试 & 自动标题");
     assert.equal(titleResult.data.author, "测试作者");
+    const cachedUrl = "https://www.xiaohongshu.com/explore/" + cachedNoteId;
+    const metadataFor = (refresh) =>
+      api("/metadata", {
+        method: "POST",
+        body: JSON.stringify({ url: cachedUrl, refresh }),
+      });
+    assert.equal((await metadataFor(false)).data.published_date, "2024-01-02");
+    assert.equal(readerCalls, 1);
+    readerUnavailable = true;
+    assert.equal((await metadataFor(false)).data.published_date, "2024-01-02");
+    assert.equal(readerCalls, 1);
+    const retained = await metadataFor(true);
+    assert.equal(retained.data.published_date, "2024-01-02");
+    assert.ok(retained.data.warnings.some((w) => w.includes("此前")));
+    assert.equal(readerCalls, 2);
     const redirected = await api("/metadata", {
       method: "POST",
       body: JSON.stringify({ url: "https://example.org/redirect" }),

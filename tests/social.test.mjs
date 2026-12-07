@@ -76,10 +76,25 @@ test("social extraction resolves share links and returns real post dates, text a
         if (u.hostname === "www.xiaohongshu.com") {
           assert.equal(u.pathname, "/explore/" + noteId);
           assert.equal(u.searchParams.get("xsec_token"), "A+B=");
-          if (u.searchParams.get("missing"))
+          if (u.searchParams.get("missing") || u.searchParams.get("reader"))
             return new Response("<html>登录</html>");
           return new Response(
             `<script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"${noteId}":{"note":{"noteId":"${noteId}","title":"小红书标题","desc":"正文 undefined 保留","time":${time},"user":{"nickname":"小红书作者"},"imageList":[{"urlDefault":"https://test.xhscdn.com/a.jpg"}],"video":{"media":{"stream":{"h264":[{"masterUrl":"https://test.xhscdn.com/a.mp4"}]}}}}}},"unused":undefined}}</script>`,
+          );
+        }
+        if (u.hostname === "r.jina.ai") {
+          assert.equal(req.headers.get("Cookie"), null);
+          assert.equal(req.headers.get("Authorization"), null);
+          assert.equal(req.headers.get("X-Return-Format"), "html");
+          assert.equal(req.headers.get("DNT"), "1");
+          const target = new URL(u.pathname.slice(1) + u.search);
+          assert.equal(target.hostname, "www.xiaohongshu.com");
+          assert.equal(target.pathname, "/discovery/item/" + noteId);
+          if (target.searchParams.get("missing"))
+            return new Response("unavailable", { status: 429 });
+          assert.equal(target.searchParams.get("xsec_token"), "A+B=");
+          return new Response(
+            `<script>window.__INITIAL_STATE__={"comments":{"originalCommentIds":new Set([])},"literal":"new Set([]) undefined","note":{"noteDetailMap":{"${noteId}":{"note":{"noteId":"${noteId}","title":"备用页面标题","desc":"备用页面正文","time":${time},"user":{"nickname":"原作者"},"imageList":[]}}}}}</script>`,
           );
         }
         if (u.hostname === "v.douyin.com")
@@ -145,6 +160,13 @@ test("social extraction resolves share links and returns real post dates, text a
     assert.equal(xhs.content, "正文 undefined 保留");
     assert.equal(xhs.published_date, "2024-01-01");
     assert.equal(xhs.videos.length, 1);
+    const viaReader = await get(
+      `https://www.xiaohongshu.com/explore/${noteId}?reader=1&xsec_token=A%2BB%3D&xsec_source=pc_share`,
+    );
+    assert.equal(viaReader.published_date, "2024-01-01");
+    assert.equal(viaReader.title, "备用页面标题");
+    assert.equal(viaReader.author, "原作者");
+    assert.match(viaReader.method, /备用读取/);
     const douyin = await get("https://v.douyin.com/test/");
     assert.equal(douyin.author, "抖音作者");
     assert.equal(douyin.published_date, "2024-01-01");
@@ -162,11 +184,12 @@ test("social extraction resolves share links and returns real post dates, text a
     const state = await (
       await mf.dispatchFetch("https://archive.example/state", {
         method: "POST",
-        body: '{"text":"undefined \\\"仍在字符串里","absent":undefined}',
+        body: '{"text":"undefined \\\"仍在字符串里 new Set([])","absent":undefined,"set":new Set(["a", "b"])}',
       })
     ).json();
     assert.equal(state.absent, null);
-    assert.equal(state.text, 'undefined "仍在字符串里');
+    assert.equal(state.text, 'undefined "仍在字符串里 new Set([])');
+    assert.deepEqual(state.set, ["a", "b"]);
   } finally {
     await mf.dispose();
   }

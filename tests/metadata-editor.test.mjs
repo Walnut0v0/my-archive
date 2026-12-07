@@ -115,6 +115,48 @@ test("metadata fills independent fields, preserves edits and ignores a replaced 
     savedPayload = undefined;
     mount(null);
     fireEvent.click(
+      screen.getByRole("checkbox", { name: "小红书", exact: true }),
+    );
+    fireEvent.change(screen.getByLabelText("发布日期精度"), {
+      target: { value: "month" },
+    });
+    const shareUrl =
+      "https://www.xiaohongshu.com/discovery/item/" +
+      "a".repeat(24) +
+      "?xsec_token=test-only&xsec_source=pc_share";
+    fireEvent.paste(screen.getByLabelText("小红书链接 1"), {
+      clipboardData: {
+        getData: () => `23 【模拟分享标题 - 模拟作者 | 小红书】 ${shareUrl}`,
+        items: [],
+      },
+    });
+    assert.equal(screen.getByLabelText(/标题 \*/).value, "模拟分享标题");
+    assert.equal(screen.getByLabelText("原作者 / 发布者").value, "模拟作者");
+    await waitFor(() => assert.equal(requests.length, 1));
+    assert.ok(screen.getByText("正在读取发布日期…"));
+    await act(async () => requests[0].resolve({ ...data, platform: "小红书" }));
+    assert.equal(screen.getByLabelText("发布日期").value, "2024-01-02");
+    assert.equal(screen.getByLabelText("发布日期精度").value, "day");
+    fireEvent.change(screen.getByLabelText("发布日期"), {
+      target: { value: "" },
+    });
+    fireEvent.paste(screen.getByLabelText("小红书链接 1"), {
+      clipboardData: {
+        getData: () => `23 【模拟分享标题 - 模拟作者 | 小红书】 ${shareUrl}`,
+        items: [],
+      },
+    });
+    await waitFor(() => assert.equal(requests.length, 2));
+    await act(async () => requests[1].resolve({ ...data, platform: "小红书" }));
+    assert.equal(screen.getByLabelText("发布日期").value, "2024-01-02");
+    fireEvent.click(screen.getByRole("button", { name: "保存收藏" }));
+    await waitFor(() => assert.ok(savedPayload));
+    assert.equal(savedPayload.published_date, "2024-01-02");
+    cleanup();
+    requests.length = 0;
+    savedPayload = undefined;
+    mount(null);
+    fireEvent.click(
       screen.getByRole("checkbox", { name: "微博", exact: true }),
     );
     const link = screen.getByLabelText("微博链接 1");

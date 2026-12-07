@@ -167,7 +167,7 @@ export function Editor({
     setPreviews(urls);
     return () => urls.forEach(URL.revokeObjectURL);
   }, [files]);
-  async function getTitle(url: string) {
+  async function getTitle(url: string, refresh = false) {
     attempted.current.add(url);
     const request = (requests.current.get(url) || 0) + 1;
     requests.current.set(url, request);
@@ -181,7 +181,7 @@ export function Editor({
     try {
       const data = await api<SourceMetadata>("/metadata", {
         method: "POST",
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, refresh }),
       });
       if (!current()) return;
       if (!draftRef.current.published_date && data.published_date)
@@ -300,6 +300,11 @@ export function Editor({
     }));
     if (info.title || info.author)
       setMetadataNote("已从分享文案提取信息，可以自行修改。");
+    // Re-pasting the same URL is an explicit retry, including after a failure.
+    setTimeout(() => {
+      if (alive.current && linksRef.current.some((l) => l.url === info.url))
+        void getTitle(info.url);
+    }, 0);
   }
   function addCustom() {
     const name = custom.trim();
@@ -499,7 +504,7 @@ export function Editor({
                   type="button"
                   className="title-fetch"
                   disabled={reading || !l.url}
-                  onClick={() => void getTitle(l.url)}
+                  onClick={() => void getTitle(l.url, true)}
                 >
                   重新解析
                 </button>
@@ -591,6 +596,11 @@ export function Editor({
                 onChange={(e) => field("published_date", e.target.value)}
                 placeholder={precision === "year" ? "例如 2020" : undefined}
               />
+              {reading && !draft.published_date && (
+                <small className="metadata-note" role="status">
+                  正在读取发布日期…
+                </small>
+              )}
             </label>
           </div>
           <label>

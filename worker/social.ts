@@ -70,8 +70,20 @@ export class PlatformHttp {
   async text(raw: string, init: RequestInit = {}) {
     const { response, url } = await this.get(raw, init);
     if (!response.ok) {
-      await response.body?.cancel();
-      throw Error("平台暂时未返回内容");
+      const reader = response.body?.getReader();
+      let detail = "";
+      try {
+        const chunk = await reader?.read();
+        if (chunk?.value)
+          detail = new TextDecoder()
+            .decode(chunk.value.slice(0, 400))
+            .slice(0, 300);
+      } finally {
+        await reader?.cancel();
+      }
+      throw Error(
+        "平台暂时未返回内容（HTTP " + response.status + "）" + detail,
+      );
     }
     const reader = response.body?.getReader();
     if (!reader) throw Error("平台未返回内容");
@@ -103,7 +115,9 @@ export class PlatformHttp {
 export function stateJson(raw: string) {
   let result = "",
     quoted = false,
-    escaped = false;
+    escaped = false,
+    depth = 0;
+  const sets: number[] = [];
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i];
     if (quoted) {
@@ -117,8 +131,22 @@ export function stateJson(raw: string) {
     } else if (raw.slice(i, i + 9) === "undefined") {
       result += "null";
       i += 8;
-    } else result += c;
+    } else {
+      const set =
+        c === "n" ? /^new Set\(\s*(?=\[)/.exec(raw.slice(i, i + 100)) : null;
+      if (set) {
+        sets.push(depth);
+        i += set[0].length - 1;
+      } else if (c === ")" && sets.length) {
+        if (sets.pop() !== depth) throw Error("无效的页面数据");
+      } else {
+        if (c === "[" || c === "{") depth++;
+        if (c === "]" || c === "}") depth--;
+        result += c;
+      }
+    }
   }
+  if (sets.length) throw Error("无效的页面数据");
   return JSON.parse(result.trim().replace(/;$/, ""));
 }
 function dateFields(value: string | number) {
@@ -304,6 +332,22 @@ async function weibo(raw: string, http: PlatformHttp) {
     resolvedUrl: `https://m.weibo.cn/status/${s.idstr || s.id || id}`,
   };
 }
+export function readXhsNote(html: string, id: string) {
+  const match = html.match(
+    /window\.__INITIAL_STATE__\s*=\s*([\s\S]*?)<\/script>/,
+  );
+  if (!match) throw Error("小红书暂时无法读取此原帖");
+  const state = stateJson(match[1]);
+  const note =
+    state.note?.noteDetailMap?.[id]?.note || state.noteData?.data?.noteData;
+  if (
+    !note ||
+    (!note.title && !note.desc) ||
+    (note.noteId && String(note.noteId) !== id)
+  )
+    throw Error("小红书暂时无法读取此原帖");
+  return note;
+}
 async function xhs(raw: string, http: PlatformHttp) {
   const notePath =
     /\/(?:explore|discovery\/item|user\/profile\/[a-f0-9]+)\/([a-f0-9]+)/i;
@@ -331,24 +375,35 @@ async function xhs(raw: string, http: PlatformHttp) {
   if (!id) throw Error("未识别到小红书原帖");
   const target = new URL("https://www.xiaohongshu.com/explore/" + id);
   target.search = u.search;
-  const page = await http.text(target.href, {
-    headers: {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.87 UBrowser/6.2.4098.3 Safari/537.36",
-      Accept:
-        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-    },
-  });
-  const match = page.text.match(
-    /window\.__INITIAL_STATE__\s*=\s*([\s\S]*?)<\/script>/,
-  );
-  if (!match) throw Error("小红书暂时无法读取此原帖");
-  const state = stateJson(match[1]);
-  const note =
-    state.note?.noteDetailMap?.[id]?.note || state.noteData?.data?.noteData;
-  if (!note || (!note.title && !note.desc))
-    throw Error("小红书暂时无法读取此原帖");
-  return { ...xhsFields(note), postId: id, resolvedUrl: target.href };
+  try {
+    const page = await http.text(target.href, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/55.0.2883.87 UBrowser/6.2.4098.3 Safari/537.36",
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+      },
+    });
+    return {
+      ...xhsFields(readXhsNote(page.text, id)),
+      postId: id,
+      resolvedUrl: target.href,
+    };
+  } catch {
+    // Only publicly shared Xiaohongshu posts can use this anonymous HTML reader.
+    // Never forward archive sessions, platform cookies or API credentials.
+    const shared = new URL(`https://www.xiaohongshu.com/discovery/item/${id}`);
+    shared.search = u.search;
+    const page = await http.text("https://r.jina.ai/" + shared.href, {
+      headers: { "X-Return-Format": "html", "X-Timeout": "12", DNT: "1" },
+    });
+    return {
+      ...xhsFields(readXhsNote(page.text, id)),
+      postId: id,
+      resolvedUrl: target.href,
+      method: "小红书公开页面（备用读取）",
+    };
+  }
 }
 async function douyin(raw: string, http: PlatformHttp) {
   const page = await http.text(raw, { headers: { "User-Agent": MOBILE } });
