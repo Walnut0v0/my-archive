@@ -8,7 +8,7 @@ export function platformFor(url: string) {
     const h = new URL(url).hostname.toLowerCase();
     for (const [domains, name] of [
       ["weibo.com,weibo.cn", "微博"],
-      ["xiaohongshu.com,xhslink.com", "小红书"],
+      ["xiaohongshu.com,xhslink.com,xhslink.cn", "小红书"],
       ["douyin.com,iesdouyin.com", "抖音"],
       ["bilibili.com,b23.tv", "bilibili"],
       ["douban.com", "豆瓣"],
@@ -64,6 +64,7 @@ export interface Photo {
   name: string;
   mime: string;
   size: number;
+  url?: string;
 }
 export interface Entry {
   id: string;
@@ -83,6 +84,7 @@ export interface Entry {
   chapters?: Chapter[];
   chapter_count: number;
   word_count: number;
+  source_data?: import("./source").SourceMetadata[];
 }
 
 export type Chapter = { id: string; title: string; content: string };

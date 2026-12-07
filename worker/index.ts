@@ -5,8 +5,8 @@ import {
   countCharacters,
   type Chapter,
 } from "../src/model";
-import { readPageMetadata } from "./metadata";
-import { extractSharedUrl, parseSharedText } from "../src/share";
+import { readSocialMetadata, PlatformHttp } from "./social";
+import { extractSharedUrl } from "../src/share";
 interface Env {
   DB: D1Database;
   IMAGES: R2Bucket;
@@ -142,6 +142,50 @@ function normalize(b: Record<string, unknown>) {
     fail(400, "最多 200 章，总正文不超过 100 万字符");
   return {
     type: String(b.type),
+    source_data: JSON.stringify(
+      (Array.isArray(b.source_data) ? b.source_data : [])
+        .filter((s: any) => links.some((l) => l.url === s?.originalUrl))
+        .slice(0, 50)
+        .map((s: any) => ({
+          originalUrl: linkUrl(s.originalUrl),
+          resolvedUrl: linkUrl(s.resolvedUrl),
+          platform: clean(s.platform, 60),
+          postId: clean(s.postId, 200),
+          title: clean(s.title, 200),
+          author: clean(s.author, 200),
+          authorUrl: linkUrl(s.authorUrl),
+          publishedAt: clean(s.publishedAt, 50),
+          published_date: clean(s.published_date, 10),
+          method: clean(s.method, 80),
+          content: "",
+          cover: linkUrl(s.cover),
+          extractionMethod: clean(s.extractionMethod, 80),
+          fieldSources: Object.fromEntries(
+            ["title", "author", "publishedAt", "content", "images", "videos"]
+              .filter((k) => s.fieldSources?.[k])
+              .map((k) => [k, clean(s.fieldSources[k], 80)]),
+          ),
+          warnings: (Array.isArray(s.warnings) ? s.warnings : [])
+            .slice(0, 5)
+            .map((w: unknown) => clean(w, 200)),
+          missingFields: (Array.isArray(s.missingFields)
+            ? s.missingFields
+            : []
+          ).filter(
+            (k: unknown) =>
+              typeof k === "string" &&
+              ["title", "author", "publishedAt", "content"].includes(k),
+          ),
+          images: (Array.isArray(s.images) ? s.images : [])
+            .slice(0, 50)
+            .map(linkUrl)
+            .filter(Boolean),
+          videos: (Array.isArray(s.videos) ? s.videos : [])
+            .slice(0, 5)
+            .map(linkUrl)
+            .filter(Boolean),
+        })),
+    ),
     title: clean(b.title, 200, true),
     author: clean(b.author, 200),
     url,
@@ -210,6 +254,7 @@ async function inflate(
         }
       : {}),
     tags: JSON.parse(String(r.tags)),
+    source_data: JSON.parse(String(r.source_data || "[]")),
     links: JSON.parse(String(r.links || "[]")),
     starred: !!r.starred,
     images: results.filter((i) => i.entry_id === r.id),
@@ -281,24 +326,84 @@ async function api(req: Request, env: Env) {
   if (p === "/api/metadata" && method === "POST") {
     const input = await body(req);
     try {
-      const shared = parseSharedText(clean(input.url, 10000, true));
-      if (shared.title && shared.author) return json(shared);
-      let page = { title: "", author: "" };
-      try {
-        page = await readPageMetadata(
-          shared.url || clean(input.url, 3000, true),
-        );
-      } catch {}
-      return json({
-        title: shared.title || page.title,
-        author: shared.author || page.author,
-      });
+      return json(await readSocialMetadata(clean(input.url, 10000, true)));
     } catch {
       return json({
         title: "",
         author: "",
         message: "无法读取信息，请手动填写",
       });
+    }
+  }
+  const sourceImage = p.match(
+    /^\/api\/source-images\/([a-f0-9-]+)\/(\d+)\/(\d+)$/,
+  );
+  if (sourceImage && method === "GET") {
+    const record = await entry(env, sourceImage[1]);
+    const source = JSON.parse(String(record.source_data || "[]"))[
+      Number(sourceImage[2])
+    ];
+    const image = source?.images?.[Number(sourceImage[3])];
+    if (!image) fail(404, "图片不存在");
+    const allowed = (url: URL) =>
+      [
+        "sinaimg.cn",
+        "xhscdn.com",
+        "douyinpic.com",
+        "byteimg.com",
+        "pstatp.com",
+      ].some((d) => url.hostname === d || url.hostname.endsWith("." + d));
+    try {
+      const { response } = await new PlatformHttp(
+        AbortSignal.timeout(15000),
+      ).get(
+        image,
+        {
+          headers: {
+            Referer:
+              source.platform === "微博"
+                ? "https://weibo.com/"
+                : source.platform === "小红书"
+                  ? "https://www.xiaohongshu.com/"
+                  : "https://www.douyin.com/",
+          },
+        },
+        allowed,
+      );
+      const type = response.headers.get("Content-Type")?.split(";")[0] || "";
+      if (
+        !response.ok ||
+        ![
+          "image/jpeg",
+          "image/png",
+          "image/gif",
+          "image/webp",
+          "image/avif",
+        ].includes(type) ||
+        Number(response.headers.get("Content-Length")) > MAX_IMAGE
+      ) {
+        await response.body?.cancel();
+        fail(502, "原平台图片暂时无法显示，请查看原帖");
+      }
+      let bytes = 0;
+      const limited = response.body?.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            bytes += chunk.byteLength;
+            if (bytes > MAX_IMAGE) throw Error("原平台图片过大");
+            controller.enqueue(chunk);
+          },
+        }),
+      );
+      return new Response(limited, {
+        headers: {
+          "Content-Type": type,
+          "Cache-Control": "private,max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } catch {
+      fail(502, "原平台图片暂时无法显示，请查看原帖");
     }
   }
   if (p === "/api/stats" && method === "GET") {
@@ -401,7 +506,7 @@ async function api(req: Request, env: Env) {
       id = crypto.randomUUID(),
       now = new Date().toISOString();
     const insert = env.DB.prepare(
-      "INSERT INTO entries(id,type,title,author,url,notes,content,tags,starred,created_at,updated_at,links,backup_url,published_date,published_start,published_end) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO entries(id,type,title,author,url,notes,content,tags,starred,created_at,updated_at,links,backup_url,published_date,published_start,published_end,source_data) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     ).bind(
       id,
       b.type,
@@ -419,6 +524,7 @@ async function api(req: Request, env: Env) {
       b.published_date,
       b.published_start,
       b.published_end,
+      b.source_data,
     );
     await env.DB.batch([insert, ...chapterStatements(env, id, b.chapters)]);
     return json({ id }, 201);
@@ -439,7 +545,7 @@ async function api(req: Request, env: Env) {
     if (method === "PUT") {
       const b = normalize(await body(req));
       const update = env.DB.prepare(
-        "UPDATE entries SET type=?,title=?,author=?,url=?,notes=?,content=?,tags=?,starred=?,updated_at=?,links=?,backup_url=?,published_date=?,published_start=?,published_end=? WHERE id=?",
+        "UPDATE entries SET type=?,title=?,author=?,url=?,notes=?,content=?,tags=?,starred=?,updated_at=?,links=?,backup_url=?,published_date=?,published_start=?,published_end=?,source_data=? WHERE id=?",
       ).bind(
         b.type,
         b.title,
@@ -455,6 +561,7 @@ async function api(req: Request, env: Env) {
         b.published_date,
         b.published_start,
         b.published_end,
+        b.source_data,
         id,
       );
       await env.DB.batch([update, ...chapterStatements(env, id, b.chapters)]);

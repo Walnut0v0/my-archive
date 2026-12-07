@@ -45,6 +45,10 @@ test("password sessions, CRUD, search, private image storage and export", async 
             { headers: { "Content-Type": "text/html" } },
           );
         }
+        if (u.hostname === "test.sinaimg.cn")
+          return new Response(Uint8Array.from([137, 80, 78, 71]), {
+            headers: { "Content-Type": "image/png" },
+          });
         throw new Error("Unexpected external request: " + u.hostname);
       },
     }),
@@ -101,6 +105,7 @@ test("password sessions, CRUD, search, private image storage and export", async 
       "旧正文",
     );
     await db.prepare("DELETE FROM entries WHERE id='migration-fiction'").run();
+    await db.exec(await readFile("migrations/0004_source_data.sql", "utf8"));
     const request = async (path, opts = {}) => {
       if (opts.body instanceof FormData) {
         const serialized = new Request("https://archive.test", {
@@ -240,12 +245,43 @@ test("password sessions, CRUD, search, private image storage and export", async 
         links: sources,
         backup_url: "https://weibo.com/backup",
         published_date: "2020-02",
+        source_data: [
+          {
+            originalUrl: sources[0].url,
+            resolvedUrl: sources[0].url,
+            platform: "微博",
+            postId: "post123",
+            publishedAt: "2020-02-03T10:00:00Z",
+            published_date: "2020-02-03",
+            method: "微博原帖数据",
+            images: ["https://test.sinaimg.cn/a.png"],
+            videos: [],
+            fieldSources: { publishedAt: "微博原帖数据" },
+          },
+        ],
       }),
     });
     let saved = (await api("/entries")).data.items[0];
     assert.deepEqual(saved.links, sources);
     assert.equal(saved.backup_url, "https://weibo.com/backup");
     assert.equal(saved.published_date, "2020-02");
+    assert.equal(saved.source_data[0].postId, "post123");
+    assert.equal(
+      (await api("/entries/" + id)).data.source_data[0].publishedAt,
+      "2020-02-03T10:00:00Z",
+    );
+    assert.equal((await request(`/api/source-images/${id}/0/0`)).status, 401);
+    const sourceImage = await request(`/api/source-images/${id}/0/0`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(sourceImage.status, 200);
+    assert.equal((await sourceImage.arrayBuffer()).byteLength, 4);
+    assert.equal(
+      (await api("/export")).data.entries.find((e) => e.id === id)
+        .source_data[0].postId,
+      "post123",
+    );
+    assert.equal((await api("/stats")).data.bytes, 12);
     assert.equal(
       (await api("/entries?basis=published&from=2020-02-29&to=2020-02-29")).data
         .items.length,

@@ -1,5 +1,5 @@
 import { decodeHTML } from "entities";
-function validUrl(raw: string) {
+export function validUrl(raw: string) {
   const u = new URL(raw);
   const h = u.hostname.toLowerCase();
   if (
@@ -15,7 +15,7 @@ function validUrl(raw: string) {
     throw new Error("请填写公开网页的 http 或 https 链接");
   return u;
 }
-async function publicHost(host: string) {
+export async function publicHost(host: string) {
   const queries = await Promise.all(
     ["A", "AAAA"].map(async (type) => {
       const response = await fetch(

@@ -45,6 +45,7 @@ import {
 import { api } from "./client";
 import { Editor } from "./Editor";
 import { Reader } from "./Reader";
+import { Lightbox, ImageThumbnail, entryMedia } from "./Media";
 interface Stats {
   total: number;
   starred: number;
@@ -628,6 +629,7 @@ function App() {
             <div className="feed">
               {items.map((e, index) => {
                 const K = kinds[e.type];
+                const media = entryMedia(e);
                 return (
                   <React.Fragment key={e.id}>
                     {basis === "published" &&
@@ -716,18 +718,23 @@ function App() {
                           <ChevronRight size={20} />
                         </button>
                       )}
-                      {e.images.length > 0 && (
+                      {e.type !== "fiction" && e.content && (
+                        <details className="post-content">
+                          <summary>原帖正文</summary>
+                          <p>{e.content}</p>
+                        </details>
+                      )}
+                      {media.length > 0 && (
                         <div
                           className={
-                            "photo-grid " +
-                            (e.images.length === 1 ? "single" : "")
+                            "photo-grid " + (media.length === 1 ? "single" : "")
                           }
                         >
-                          {e.images.slice(0, 9).map((img, i) => (
+                          {media.slice(0, 9).map((img, i) => (
                             <button
                               key={img.id}
                               onClick={() =>
-                                setViewer({ images: e.images, index: i })
+                                setViewer({ images: media, index: i })
                               }
                               aria-label={"查看附件 " + (i + 1)}
                             >
@@ -742,18 +749,27 @@ function App() {
                                   <span>播放视频</span>
                                 </span>
                               ) : (
-                                <img
-                                  loading="lazy"
-                                  src={"/api/images/" + img.id}
-                                  alt={img.name}
-                                />
+                                <ImageThumbnail photo={img} />
                               )}
-                              {i === 8 && e.images.length > 9 && (
-                                <span>+{e.images.length - 9}</span>
+                              {i === 8 && media.length > 9 && (
+                                <span>+{media.length - 9}</span>
                               )}
                             </button>
                           ))}
                         </div>
+                      )}
+                      {(e.source_data || []).flatMap((s, i) =>
+                        (s.videos || []).slice(0, 1).map((url, j) => (
+                          <a
+                            className="source-video-link"
+                            key={`${i}-${j}`}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {s.platform}视频 · 打开播放
+                          </a>
+                        )),
                       )}
                       {e.tags.length > 0 && (
                         <div className="card-tags">
@@ -1012,75 +1028,6 @@ function App() {
         </div>
       )}
     </>
-  );
-}
-function Lightbox({
-  state,
-  close,
-  change,
-}: {
-  state: { images: Photo[]; index: number };
-  close: () => void;
-  change: (i: number) => void;
-}) {
-  const { images, index } = state;
-  const prev = () => change((index - 1 + images.length) % images.length),
-    next = () => change((index + 1) % images.length);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "ArrowLeft") prev();
-      if (e.key === "ArrowRight") next();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [index]);
-  return (
-    <section
-      className="lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label="附件查看器"
-    >
-      <header>
-        <span>
-          {index + 1} / {images.length}
-        </span>
-        <div>
-          <a
-            href={"/api/images/" + images[index].id}
-            download={images[index].name}
-            aria-label="下载原图"
-          >
-            <Download size={22} />
-          </a>
-          <button onClick={close} aria-label="关闭图片">
-            <X size={25} />
-          </button>
-        </div>
-      </header>
-      {images.length > 1 && (
-        <button className="image-prev" onClick={prev} aria-label="上一张">
-          <ChevronLeft size={30} />
-        </button>
-      )}
-      {videoFile(images[index].mime) ? (
-        <video
-          key={images[index].id}
-          src={"/api/images/" + images[index].id}
-          controls
-          playsInline
-          autoPlay
-        />
-      ) : (
-        <img src={"/api/images/" + images[index].id} alt={images[index].name} />
-      )}
-      {images.length > 1 && (
-        <button className="image-next" onClick={next} aria-label="下一张">
-          <ChevronRight size={30} />
-        </button>
-      )}
-      <footer>{images[index].name}</footer>
-    </section>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

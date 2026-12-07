@@ -13,6 +13,7 @@ import { parseAo3Html } from "./ao3";
 import { ChapterEditor } from "./ChapterEditor";
 import { type Chapter, chaptersFor, countCharacters } from "./model";
 import { extractSharedUrl, parseSharedText } from "./share";
+import type { SourceMetadata } from "./source";
 import {
   type Entry,
   type Kind,
@@ -142,12 +143,23 @@ export function Editor({
     [savedId, setSavedId] = useState(entry?.id || ""),
     [metadataNote, setMetadataNote] = useState(""),
     [reading, setReading] = useState(false);
-  const titleRef = useRef(draft.title),
-    attempted = useRef(new Set<string>()),
+  const attempted = useRef(new Set<string>()),
     readingCount = useRef(0);
-  const authorRef = useRef(draft.author);
-  titleRef.current = draft.title;
-  authorRef.current = draft.author;
+  const linksRef = useRef(links);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  linksRef.current = links;
+  const alive = useRef(true);
+  const requests = useRef(new Map<string, number>());
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const [sources, setSources] = useState<SourceMetadata[]>(
+    entry?.source_data || [],
+  );
   const field = (key: string, value: unknown) =>
     setDraft((d) => ({ ...d, [key]: value }));
   useEffect(() => {
@@ -156,32 +168,53 @@ export function Editor({
     return () => urls.forEach(URL.revokeObjectURL);
   }, [files]);
   async function getTitle(url: string) {
-    if (titleRef.current.trim() && authorRef.current.trim()) {
-      setMetadataNote("标题和作者已填写，可以自行修改。");
-      return;
-    }
+    attempted.current.add(url);
+    const request = (requests.current.get(url) || 0) + 1;
+    requests.current.set(url, request);
+    const current = () =>
+      alive.current &&
+      linksRef.current.some((l) => l.url === url) &&
+      requests.current.get(url) === request;
     readingCount.current++;
     setReading(true);
-    setMetadataNote("正在读取标题和作者…");
+    setMetadataNote("正在读取原帖信息…");
     try {
-      const data = await api("/metadata", {
+      const data = await api<SourceMetadata>("/metadata", {
         method: "POST",
         body: JSON.stringify({ url }),
       });
+      if (!current()) return;
+      if (!draftRef.current.published_date && data.published_date)
+        setPrecision("day");
+      setSources((v) =>
+        data.message && v.some((s) => s.originalUrl === url)
+          ? v
+          : [
+              ...v.filter((s) => s.originalUrl !== url),
+              { ...data, originalUrl: url },
+            ],
+      );
       setDraft((d) => ({
         ...d,
         title: d.title.trim() ? d.title : data.title || "",
         author: d.author.trim() ? d.author : data.author || "",
+        published_date: d.published_date || data.published_date || "",
+        content:
+          d.type !== "fiction" && !d.content.trim()
+            ? data.content || ""
+            : d.content,
       }));
       setMetadataNote(
-        data.title || data.author
-          ? "已读取信息，可以自行修改。"
-          : "未能读取更多信息，请手动填写。",
+        data.message ||
+          (data.title || data.author || data.content
+            ? `已读取${data.method ? " · " + data.method : ""}${data.published_date ? " · 发布日期 " + data.published_date : ""}${data.images?.length ? " · " + data.images.length + " 张图片" : ""}${data.videos?.length ? " · 视频链接" : ""}${data.missingFields?.length ? "；未读取到：" + data.missingFields.map((k) => ({ title: "标题", author: "作者", publishedAt: "发布日期", content: "正文" })[k] || k).join("、") : ""}。`
+            : "未能读取更多信息，链接仍可保存。"),
       );
     } catch {
-      setMetadataNote("未能读取更多信息，请手动填写。");
+      if (current())
+        setMetadataNote("未能读取更多信息，链接仍可保存，可稍后重新解析。");
     } finally {
-      if (--readingCount.current === 0) setReading(false);
+      if (--readingCount.current === 0 && alive.current) setReading(false);
     }
   }
   const linkKey = links.map((l) => l.url).join("\n");
@@ -189,13 +222,14 @@ export function Editor({
     const url = links.find(
       (l) => /^https?:\/\//.test(l.url) && !attempted.current.has(l.url),
     )?.url;
-    if (!url || (draft.title.trim() && draft.author.trim())) return;
+    if (!url) return;
     const t = setTimeout(() => {
+      if (attempted.current.has(url)) return;
       attempted.current.add(url);
       void getTitle(url);
     }, 650);
     return () => clearTimeout(t);
-  }, [linkKey, draft.title, draft.author]);
+  }, [linkKey]);
   function addTag(value: string) {
     const t = value.trim();
     if (!t) return;
@@ -247,6 +281,9 @@ export function Editor({
     else setLinks((v) => [...v, { platform, url: "" }]);
   }
   function changeLink(i: number, value: string) {
+    const old = linksRef.current[i]?.url;
+    if (old !== value)
+      requests.current.set(old, (requests.current.get(old) || 0) + 1);
     setLinks((v) => v.map((l, j) => (j === i ? { ...l, url: value } : l)));
   }
   function pasteSource(e: React.ClipboardEvent<HTMLInputElement>, i: number) {
@@ -288,6 +325,10 @@ export function Editor({
       ];
       const payload = {
         ...draft,
+        title: draft.title.trim() || (links[0]?.platform || "") + "收藏",
+        source_data: sources.filter((s) =>
+          links.some((l) => l.url === s.originalUrl),
+        ),
         content: draft.type === "fiction" ? "" : draft.content,
         chapters: draft.type === "fiction" ? chapters : [],
         links: links.filter((l) => l.url.trim()),
@@ -460,7 +501,7 @@ export function Editor({
                   disabled={reading || !l.url}
                   onClick={() => void getTitle(l.url)}
                 >
-                  读取信息
+                  重新解析
                 </button>
               </div>
             ))}
@@ -474,7 +515,6 @@ export function Editor({
             标题 <span>*</span>
             <input
               autoFocus
-              required
               maxLength={200}
               value={draft.title}
               onChange={(e) => field("title", e.target.value)}
@@ -613,6 +653,31 @@ export function Editor({
               placeholder="备注或简介（选填）"
             />
           </label>
+          {draft.type !== "fiction" && (
+            <label>
+              原帖正文
+              <textarea
+                aria-label="原帖正文"
+                rows={5}
+                maxLength={1000000}
+                value={draft.content}
+                onChange={(e) => field("content", e.target.value)}
+                placeholder="粘贴链接后自动读取，也可以手动填写"
+              />
+            </label>
+          )}
+          {sources
+            .filter(
+              (s) =>
+                links.some((l) => l.url === s.originalUrl) &&
+                (s.images?.length || 0) + (s.videos?.length || 0) > 0,
+            )
+            .map((s) => (
+              <p className="metadata-note" key={s.originalUrl}>
+                {s.platform}：{s.images?.length || 0} 张图片，
+                {s.videos?.length || 0} 个视频链接（来自原平台）
+              </p>
+            ))}
           {draft.type === "fiction" && (
             <div className="fiction-editor">
               <label className="file-import">
