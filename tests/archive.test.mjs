@@ -58,6 +58,8 @@ test("password sessions, CRUD, search, private image storage and export", async 
             `<script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"${cachedNoteId}":{"note":{"noteId":"${cachedNoteId}","title":"缓存测试","desc":"正文","time":1704124800000,"user":{"nickname":"作者"}}}}}}</script>`,
           );
         }
+        if (u.hostname === "test.sinaimg.cn" && u.pathname === "/mw1024/a.png")
+          return new Response(Uint8Array.of(1), { headers: { "Content-Type": "image/png" } });
         if (u.hostname === "test.sinaimg.cn")
           return new Response(Uint8Array.from([137, 80, 78, 71]), {
             headers: { "Content-Type": "image/png" },
@@ -267,7 +269,7 @@ test("password sessions, CRUD, search, private image storage and export", async 
             publishedAt: "2020-02-03T10:00:00Z",
             published_date: "2020-02-03",
             method: "微博原帖数据",
-            images: ["https://test.sinaimg.cn/a.png"],
+            images: ["https://test.sinaimg.cn/large/a.png"],
             videos: [],
             fieldSources: { publishedAt: "微博原帖数据" },
           },
@@ -287,6 +289,10 @@ test("password sessions, CRUD, search, private image storage and export", async 
     const sourceImage = await request(`/api/source-images/${id}/0/0`, {
       headers: { Cookie: cookie },
     });
+    const preview = await request(`/api/source-images/${id}/0/0?preview=1`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal((await preview.arrayBuffer()).byteLength, 1);
     assert.equal(sourceImage.status, 200);
     assert.equal((await sourceImage.arrayBuffer()).byteLength, 4);
     assert.equal(
@@ -439,7 +445,7 @@ test("password sessions, CRUD, search, private image storage and export", async 
     const retained = await metadataFor(true);
     assert.equal(retained.data.published_date, "2024-01-02");
     assert.ok(retained.data.warnings.some((w) => w.includes("此前")));
-    assert.equal(readerCalls, 2);
+    assert.equal(readerCalls, 4); // Initial success, refresh and two bounded retries.
     const redirected = await api("/metadata", {
       method: "POST",
       body: JSON.stringify({ url: "https://example.org/redirect" }),

@@ -36,7 +36,7 @@ export function ImageThumbnail({ photo }: { photo: Photo }) {
     >
       <img
         loading="lazy"
-        src={mediaUrl(photo)}
+        src={photo.url?.startsWith("/api/source-images/") ? photo.url + "?preview=1" : mediaUrl(photo)}
         alt={photo.name}
         onLoad={(e) =>
           setSize({

@@ -19,6 +19,7 @@ test("social extraction resolves share links and returns real post dates, text a
   const itemId = "1234567890123456789";
   const time = Date.UTC(2023, 11, 31, 18);
   const calls = [];
+  let attempts = 0;
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
@@ -74,7 +75,9 @@ test("social extraction resolves share links and returns real post dates, text a
           });
         }
         if (u.hostname === "www.xiaohongshu.com") {
-          assert.equal(u.pathname, "/explore/" + noteId);
+          const mobile = u.pathname === "/discovery/item/" + noteId;
+          if (!mobile) assert.equal(u.pathname, "/explore/" + noteId);
+          if (!mobile && u.searchParams.has("mobile")) return new Response("login");
           assert.equal(u.searchParams.get("xsec_token"), "A+B=");
           if (u.searchParams.get("missing") || u.searchParams.get("reader"))
             return new Response("<html>登录</html>");
@@ -91,7 +94,9 @@ test("social extraction resolves share links and returns real post dates, text a
           assert.equal(target.hostname, "www.xiaohongshu.com");
           assert.equal(target.pathname, "/discovery/item/" + noteId);
           if (target.searchParams.get("missing"))
-            return new Response("unavailable", { status: 429 });
+            return new Response("unavailable", { status: 429, headers: { "Retry-After": "60" } });
+          if (target.searchParams.has("retry") && ++attempts === 1)
+            return Response.json({retryAfter: 1}, { status: 429 });
           assert.equal(target.searchParams.get("xsec_token"), "A+B=");
           return new Response(
             `<script>window.__INITIAL_STATE__={"comments":{"originalCommentIds":new Set([])},"literal":"new Set([]) undefined","note":{"noteDetailMap":{"${noteId}":{"note":{"noteId":"${noteId}","title":"备用页面标题","desc":"备用页面正文","time":${time},"user":{"nickname":"原作者"},"imageList":[]}}}}}</script>`,
@@ -178,6 +183,13 @@ test("social extraction resolves share links and returns real post dates, text a
     assert.equal(fallback.author, "分享作者");
     assert.equal(fallback.published_date, "");
     assert.ok(fallback.message);
+    assert.match(fallback.message, /限流/);
+    const direct = "https://www.xiaohongshu.com/explore/" + noteId + "?xsec_token=A%2BB%3D";
+    const mobile = await get(direct + "&mobile=1");
+    assert.equal(mobile.method, "小红书移动分享页");
+    const retry = await get(direct + "&reader=1&retry=1");
+    assert.equal(attempts, 2);
+    assert.equal(retry.published_date, "2024-01-01");
     const bad = await get("https://xhslink.cn/bad");
     assert.ok(bad.message);
     assert.ok(!calls.some((u) => u.hostname === "127.0.0.1"));

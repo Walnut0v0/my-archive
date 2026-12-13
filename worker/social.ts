@@ -23,6 +23,9 @@ const plain = (s: string) =>
 
 // Requests are bounded and redirects are checked before forwarding. Visitor cookies
 // belong to this one extraction and are never sent to an unrelated redirect host.
+class RateLimited extends Error {
+  constructor(message: string, readonly seconds: number) { super(message); }
+}
 export class PlatformHttp {
   signal: AbortSignal;
   checked = new Set<string>();
@@ -81,9 +84,15 @@ export class PlatformHttp {
       } finally {
         await reader?.cancel();
       }
-      throw Error(
-        "平台暂时未返回内容（HTTP " + response.status + "）" + detail,
-      );
+      const message = "平台暂时未返回内容（HTTP " + response.status + "）" + detail;
+      if (response.status === 429) {
+        const hint = response.headers.get("Retry-After") ||
+          /"retryAfter"\s*:\s*([\d.]+)/.exec(detail)?.[1];
+        const seconds = hint && isNaN(Number(hint))
+          ? (Date.parse(hint) - Date.now()) / 1000 : Number(hint);
+        throw new RateLimited(message, seconds >= 0 ? seconds : 3);
+      }
+      throw Error(message);
     }
     const reader = response.body?.getReader();
     if (!reader) throw Error("平台未返回内容");
@@ -113,6 +122,12 @@ export class PlatformHttp {
 // INITIAL_STATE is data, never executable code. Replace undefined tokens only
 // outside JSON strings, preserving descriptions that contain that literal word.
 export function stateJson(raw: string) {
+  const json = raw.trim().replace(/;$/, "");
+  try {
+    return JSON.parse(json);
+  } catch {
+    // Serialized page state may also include undefined and Set literals.
+  }
   let result = "",
     quoted = false,
     escaped = false,
@@ -128,7 +143,7 @@ export function stateJson(raw: string) {
     } else if (c === '"') {
       quoted = true;
       result += c;
-    } else if (raw.slice(i, i + 9) === "undefined") {
+    } else if (c === "u" && raw.startsWith("undefined", i)) {
       result += "null";
       i += 8;
     } else {
@@ -203,7 +218,7 @@ export function xhsFields(note: any) {
   return {
     title: String(note.title || "").slice(0, 200),
     content: String(note.desc || ""),
-    author: String(note.user?.nickname || ""),
+    author: String(note.user?.nickname || note.user?.nickName || ""),
     authorUrl: note.user?.userId
       ? `https://www.xiaohongshu.com/user/profile/${note.user.userId}`
       : "",
@@ -348,6 +363,31 @@ export function readXhsNote(html: string, id: string) {
     throw Error("小红书暂时无法读取此原帖");
   return note;
 }
+async function readSharedPage(shared: URL, http: PlatformHttp) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await http.text("https://r.jina.ai/" + shared.href, {
+        headers: { "X-Return-Format": "html", "X-Timeout": "12", DNT: "1" },
+      });
+    } catch (error) {
+      if (!(error instanceof RateLimited) || attempt >= 2 || error.seconds > 6)
+        throw error;
+      const delay = Math.max(1, error.seconds) * 1000 + 250;
+      http.signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(timer);
+          reject(http.signal.reason);
+        };
+        const timer = setTimeout(() => {
+          http.signal.removeEventListener("abort", abort);
+          resolve();
+        }, delay);
+        http.signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+  }
+}
 async function xhs(raw: string, http: PlatformHttp) {
   const notePath =
     /\/(?:explore|discovery\/item|user\/profile\/[a-f0-9]+)\/([a-f0-9]+)/i;
@@ -394,9 +434,20 @@ async function xhs(raw: string, http: PlatformHttp) {
     // Never forward archive sessions, platform cookies or API credentials.
     const shared = new URL(`https://www.xiaohongshu.com/discovery/item/${id}`);
     shared.search = u.search;
-    const page = await http.text("https://r.jina.ai/" + shared.href, {
-      headers: { "X-Return-Format": "html", "X-Timeout": "12", DNT: "1" },
-    });
+    try {
+      const mobile = await http.text(shared.href, {
+        headers: { "User-Agent": MOBILE, Accept: "text/html" },
+      });
+      return {
+        ...xhsFields(readXhsNote(mobile.text, id)),
+        postId: id,
+        resolvedUrl: target.href,
+        method: "小红书移动分享页",
+      };
+    } catch {
+      http.signal.throwIfAborted();
+    }
+    const page = await readSharedPage(shared, http);
     return {
       ...xhsFields(readXhsNote(page.text, id)),
       postId: id,
@@ -543,7 +594,9 @@ export async function readSocialMetadata(
       throw Error("未能读取更多信息");
   } catch (error) {
     onError?.(error);
-    result.message = "未能读取完整原帖，链接仍可保存，也可以稍后重新解析。";
+    result.message = error instanceof RateLimited && platform === "小红书"
+      ? "小红书链接已识别，读取服务暂时限流。可先保存，稍后点「重新解析」。"
+      : "未能读取完整原帖，链接仍可保存，也可以稍后重新解析。";
   }
   const titleFromShare = !result.title && !!shared.title;
   const authorFromShare = !result.author && !!shared.author;

@@ -352,7 +352,8 @@ async function api(req: Request, env: Env) {
       } catch {
         /* Cache availability must not block collection. */
       }
-      if (!input.refresh && cached && Date.now() - cached.fetchedAt < 600000)
+      const freshFor = cached?.metadata.platform === "小红书" ? 6 * 3600000 : 600000;
+      if (!input.refresh && cached && Date.now() - cached.fetchedAt < freshFor)
         return json(cached.metadata);
       let diagnostic = "";
       const metadata = await readSocialMetadata(raw, (error) => {
@@ -405,15 +406,22 @@ async function api(req: Request, env: Env) {
       [
         "sinaimg.cn",
         "xhscdn.com",
+        "rednotecdn.com",
         "douyinpic.com",
         "byteimg.com",
         "pstatp.com",
       ].some((d) => url.hostname === d || url.hostname.endsWith("." + d));
     try {
-      const { response } = await new PlatformHttp(
-        AbortSignal.timeout(15000),
-      ).get(
-        image,
+      const original = new URL(image);
+      if (original.hostname.endsWith(".rednotecdn.com") || original.hostname.endsWith(".xhscdn.com"))
+        original.protocol = "https:";
+      const weibo = original.hostname.endsWith(".sinaimg.cn") &&
+        original.pathname.startsWith("/large/");
+      const preview = weibo && u.searchParams.get("preview") === "1";
+      const limit = weibo && !preview ? 64 * 1024 * 1024 : MAX_IMAGE;
+      const http = new PlatformHttp(AbortSignal.timeout(30000));
+      const fetchImage = (url: URL) => http.get(
+        url.href,
         {
           headers: {
             Referer:
@@ -426,6 +434,13 @@ async function api(req: Request, env: Env) {
         },
         allowed,
       );
+      const target = new URL(original);
+      if (preview) target.pathname = target.pathname.replace("/large/", "/mw1024/");
+      let { response } = await fetchImage(target);
+      if (preview && (!response.ok || !response.headers.get("Content-Type")?.startsWith("image/"))) {
+        await response.body?.cancel();
+        response = (await fetchImage(original)).response;
+      }
       const type = response.headers.get("Content-Type")?.split(";")[0] || "";
       if (
         !response.ok ||
@@ -436,7 +451,7 @@ async function api(req: Request, env: Env) {
           "image/webp",
           "image/avif",
         ].includes(type) ||
-        Number(response.headers.get("Content-Length")) > MAX_IMAGE
+        Number(response.headers.get("Content-Length")) > limit
       ) {
         await response.body?.cancel();
         fail(502, "原平台图片暂时无法显示，请查看原帖");
@@ -446,7 +461,7 @@ async function api(req: Request, env: Env) {
         new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             bytes += chunk.byteLength;
-            if (bytes > MAX_IMAGE) throw Error("原平台图片过大");
+            if (bytes > limit) throw Error("原平台图片过大");
             controller.enqueue(chunk);
           },
         }),
